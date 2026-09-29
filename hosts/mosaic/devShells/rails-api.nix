@@ -252,6 +252,30 @@
           ++ [
             # `services` — the process-compose stack above, run from the repo root.
             (mosaicLib.servicesWrapper "mosaic-rails-api-services")
+
+            # `services-private` — the same postgres + redis on free ports with
+            # their own ./.data/private, for tests next to a running `services`
+            # (yours or another agent's). See ../flake.nix.
+            (mosaicLib.privateServices {
+              name = "mosaic-rails-api";
+              postgres = pkgs.postgresql_16;
+              redis = pkgs.redis;
+              databases = [
+                "mosaic_test"
+                "mosaic_dev"
+              ];
+              pgOptions = "-c max_locks_per_transaction=1024";
+              redisOptions = "--databases 32";
+              env = {
+                TEST_DATABASE_URL = "postgresql://postgres:postgres@127.0.0.1:{PG_PORT}/mosaic_test";
+                DATABASE_URL = "postgresql://postgres:postgres@127.0.0.1:{PG_PORT}/mosaic_dev";
+                # lib/config/redis_client reads *_REDIS_HOST and REDIS_PORT.
+                REDIS_PORT = "{REDIS_PORT}";
+                CACHE_REDIS_HOST = "127.0.0.1";
+                LOCK_REDIS_HOST = "127.0.0.1";
+                SIDEKIQ_REDIS_HOST = "127.0.0.1";
+              };
+            })
           ];
 
         shellHook = ''
@@ -327,7 +351,10 @@
             services                               EVERYTHING: postgres :5432, redis :6379,
                                                    rails :3000, sidekiq — no Docker
             services -t                            same, with the dashboard TUI
-            make test                               rspec
+            services-private run -- <cmd>          own postgres + redis on free ports,
+                                                   for tests beside a running stack
+            RAILS_ENV=test bin/rspec                rspec (NOT `make test`: that just runs
+                                                   `env`; `make rspec` drops the test DB)
             make lint                               standardrb --fix
             make check_complexity                   rubocop metrics
             make check_mosaic_cops                  custom mosaic cops

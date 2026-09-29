@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# mosaic-run — run a command inside a Mosaic worktree's devShell, from anywhere.
+# Installed by hosts/mosaic/agents.nix; the README's "Agents" section explains
+# the whole setup. Written for Multica agent runs, fine for humans too.
+#
+#   mosaic-run [-C <dir>] [--] <command> [args...]
+#   mosaic-run --check [-C <dir>]
+#
+# It cds to the worktree root (so every $PWD in the devShell's shellHook is
+# right), works out the repo from the origin remote, and then:
+#
+#   direnv exec .   when a dev root's .envrc (this directory's envrc) governs
+#                   the worktree — ~/dev/mosaic, ~/multica_workspaces. Full
+#                   environment: devShell, registry credentials, .env.
+#   nix develop     anywhere else: the devShell only, entered the way
+#                   nix-direnv does it, plus the agents' credentials file.
+#
+# The devShell banner goes to stderr, so stdout carries only the command's own
+# output. `direnv exec <path> <cmd>` from another cwd silently loads nothing
+# (the envrc reads the entered directory from the caller's cwd); this wrapper
+# exists so nobody has to remember that.
+set -euo pipefail
+
+flake_dir="${MOSAIC_FLAKE_DIR:-$HOME/nixac/hosts/mosaic}"
+agent_env="${MOSAIC_AGENT_ENV_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/mosaic-agents/registry.env}"
+
+usage() {
+  cat <<'EOF'
+usage: mosaic-run [-C <dir>] [--] <command> [args...]
+       mosaic-run --check [-C <dir>]
+
+Runs <command> from the root of the git worktree containing <dir> (default:
+the current directory), inside that repo's devShell.
+EOF
+}
+
+die() {
+  echo "mosaic-run: $*" >&2
+  exit 1
+}
+
+dir="$PWD"
+check=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -C)
+      [ $# -ge 2 ] || die "-C needs a directory"
+      dir="$2"
+      shift 2
+      ;;
+    --check)
+      check=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *) break ;;
+  esac
+done
+
+top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" ||
+  die "not inside a git worktree: $dir (a ~/dev/mosaic/<repo> container is a bare repo with no working tree; use <repo>/<branch>)"
+
+repo="$(git -C "$top" remote get-url origin 2>/dev/null | sed -E 's#.*/##; s#\.git$##' || true)"
+repo="${repo:-$(basename "$top")}"
+
+# devShells are named after their repo (hosts/mosaic/flake.nix).
+case "$repo" in
+  mosaic-rails-api | mosaic-api-server | mosaic-ai-server | mosaic-chat-bots | mosaic-web) shell="$repo" ;;
+  *) shell="" ;;
+esac
+
+# A dev root is any ancestor whose .envrc resolves to this directory's envrc.
+mode="nix"
+envrc_target="$(readlink -f "$flake_dir/envrc" 2>/dev/null || true)"
+d="$top"
+while [ "$d" != "/" ] && [ -n "$envrc_target" ]; do
+  d="$(dirname "$d")"
+  if [ -e "$d/.envrc" ] && [ "$(readlink -f "$d/.envrc")" = "$envrc_target" ]; then
+    mode="direnv"
+    break
+  fi
+done
+
+# The agents' registry credentials (0600, written by mosaic-agent-secrets).
+# The envrc loads it itself under MOSAIC_AGENT; the nix path needs it here.
+load_agent_env() {
+  [ -f "$agent_env" ] || return 0
+  if [ -z "$(find "$agent_env" -maxdepth 0 -type f -user "$(id -un)" -perm 600 2>/dev/null)" ]; then
+    echo "mosaic-run: ignoring $agent_env (must be a regular file you own, mode 0600)" >&2
+    return 0
+  fi
+  set -a
+  # shellcheck disable=SC1090
+  . "$agent_env"
+  set +a
+}
+
+cd "$top"
+
+if [ -n "$check" ]; then
+  echo "worktree:  $top"
+  echo "repo:      $repo"
+  echo "devShell:  ${shell:-none (no devShell for this repo)}"
+  echo "mode:      $mode"
+  echo "agent:     ${MOSAIC_AGENT:+yes (never calls op)}${MOSAIC_AGENT:-no}"
+  if [ -f "$agent_env" ]; then echo "creds:     $agent_env"; else echo "creds:     none ($agent_env missing)"; fi
+  if [ "$mode" = "direnv" ]; then
+    probe=(direnv exec .)
+  elif [ -n "$shell" ]; then
+    probe=("$0" -C "$top" --)
+  else
+    exit 0
+  fi
+  # shellcheck disable=SC2016 # expanded by the inner bash, inside the devShell
+  "${probe[@]}" bash -c '
+    printf "ruby:      %s\n" "$(command -v ruby || echo -) $(ruby -e "print RUBY_VERSION" 2>/dev/null)"
+    printf "node:      %s\n" "$(command -v node || echo -) $(node --version 2>/dev/null)"
+    for v in BUNDLE_ENTERPRISE__CONTRIBSYS__COM NPM_TOKEN NPM_TASKFORCESH_TOKEN; do
+      if [ -n "${!v:-}" ]; then printf "set:       %s\n" "$v"; fi
+    done' 2>/dev/null
+  exit 0
+fi
+
+[ $# -gt 0 ] || {
+  usage >&2
+  exit 2
+}
+
+if [ "$mode" = "direnv" ]; then
+  exec direnv exec . "$@"
+fi
+
+[ -n "$shell" ] || die "no devShell for $repo (there is one for mosaic-rails-api, -api-server, -ai-server, -chat-bots and -web)"
+load_agent_env
+
+# nix-direnv's _nix_import_env, minus the caching: print-dev-env points TMPDIR
+# and friends at a throwaway directory, so put them back afterwards.
+rc="$(nix print-dev-env "path:$flake_dir#$shell")" || die "nix print-dev-env failed for $shell"
+saved_vars=(NIX_BUILD_TOP TMP TMPDIR TEMP TEMPDIR)
+declare -A saved=()
+for v in "${saved_vars[@]}"; do
+  saved[$v]="${!v-__UNSET__}"
+done
+set +eu
+eval "$rc" >&2 # the shellHook banner → stderr
+set -eu
+if [[ -n ${NIX_BUILD_TOP:-} && $NIX_BUILD_TOP == */nix-shell.* && -d $NIX_BUILD_TOP ]]; then
+  rm -rf "$NIX_BUILD_TOP"
+fi
+for v in "${saved_vars[@]}"; do
+  if [ "${saved[$v]}" = "__UNSET__" ]; then unset "$v"; else export "$v=${saved[$v]}"; fi
+done
+exec "$@"

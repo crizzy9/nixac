@@ -74,6 +74,42 @@
               cd "$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 1
               exec ${config.process-compose.${name}.outputs.package}/bin/${name} "$@"
             '';
+
+          # `services-private` — this worktree's own postgres (and redis) on
+          # free ports, so DB-backed tests never touch a fixed-port `services`
+          # stack: yours, or another agent's (MOSA-11). The logic is
+          # ./bin/services-private; this only configures it per repo. In `env`,
+          # {PG_PORT} and {REDIS_PORT} become the ports it picked.
+          _module.args.mosaicLib.privateServices =
+            {
+              name,
+              postgres,
+              databases,
+              env,
+              redis ? null,
+              pgOptions ? "",
+              redisOptions ? "",
+              dbInitSql ? "",
+            }:
+            pkgs.writeShellApplication {
+              name = "services-private";
+              runtimeInputs = [
+                postgres
+                pkgs.git
+                pkgs.coreutils
+              ]
+              ++ lib.optional (redis != null) redis;
+              runtimeEnv = {
+                MOSAIC_PS_REPO = name;
+                MOSAIC_PS_DBS = lib.concatStringsSep " " databases;
+                MOSAIC_PS_ENV = lib.concatStringsSep "\n" (lib.mapAttrsToList (k: v: "${k}=${v}") env);
+                MOSAIC_PS_PG_OPTS = pgOptions;
+                MOSAIC_PS_REDIS = if redis == null then "" else "1";
+                MOSAIC_PS_REDIS_OPTS = redisOptions;
+                MOSAIC_PS_DB_INIT_SQL = dbInitSql;
+              };
+              text = builtins.readFile ./bin/services-private;
+            };
         };
     };
 }

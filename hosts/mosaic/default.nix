@@ -49,8 +49,13 @@
     userEmail = "shyampadia@live.com";
     work = {
       enable = true;
-      # Keep the trailing slash.
-      dirs = [ "~/dev/mosaic/" ];
+      # Keep the trailing slash. ~/multica_workspaces holds Multica's agent
+      # task checkouts, including `multica repo checkout` clones from its own
+      # cache, which would otherwise commit with the personal identity (MOSA-11).
+      dirs = [
+        "~/dev/mosaic/"
+        "~/multica_workspaces/"
+      ];
       userName = "spadia";
       userEmail = "shyam@mosaicapp.com";
     };

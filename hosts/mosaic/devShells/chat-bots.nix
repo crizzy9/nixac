@@ -103,6 +103,22 @@
           ++ [
             # `services` — the process-compose stack above, run from the repo root.
             (mosaicLib.servicesWrapper "mosaic-chat-bots-services")
+
+            # `services-private` — the same postgres on a free port with its own
+            # ./.data/private, for tests beside a running `services`. See
+            # ../flake.nix.
+            (mosaicLib.privateServices {
+              name = "mosaic-chat-bots";
+              postgres = pkgs.postgresql_15;
+              databases = [
+                "chat_bots_test"
+                "chat_bots_development"
+              ];
+              env = {
+                TEST_DATABASE_URL = "postgres://postgres:password@127.0.0.1:{PG_PORT}/chat_bots_test";
+                DATABASE_URL = "postgres://postgres:password@127.0.0.1:{PG_PORT}/chat_bots_development";
+              };
+            })
           ];
 
         shellHook = ''
@@ -138,6 +154,7 @@
             npm install              deps
             services                 postgres :15433 (chat_bots_development + chat_bots_test)
             services -t              same, with the dashboard TUI
+            services-private run -- npm test   same tests on a private postgres
 
             npm run start:dev        watch mode on :3978 (GET /health)
             npm run build            tsc strict

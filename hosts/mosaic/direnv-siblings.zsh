@@ -12,7 +12,9 @@
 _mosaic_direnv_siblings() {
   [[ -n ${MOSAIC_ROOT:-} ]] || return 0
   [[ $PWD == $MOSAIC_ROOT || $PWD == $MOSAIC_ROOT/* ]] || return 0 # left the tree: direnv unloads by itself
-  local markers="${XDG_CACHE_HOME:-$HOME/.cache}/direnv/mosaic-active"
+  # The envrc exports the directory it used; before that existed, every root
+  # shared mosaic-active, which is still what ~/dev/mosaic uses.
+  local markers="${MOSAIC_MARKER_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/direnv/mosaic-active}"
   [[ -d $markers ]] || return 0
 
   local top key="_none"

@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# services-private — this worktree's own postgres (and redis) on free ports, for
+# DB-backed tests that must not touch the fixed-port `services` stacks (yours,
+# or another agent's). MOSA-11 P6. Each repo's devShell gets its own copy from
+# mosaicLib.privateServices in hosts/mosaic/flake.nix, which sets MOSAIC_PS_*.
+#
+#   services-private up             start (or reuse) and print the env as export lines
+#   services-private env            print the env of the running instance
+#   services-private run -- <cmd>   up, then run <cmd> with that env applied
+#   services-private status
+#   services-private down [--purge] stop it (--purge also deletes its data)
+#
+# The env points the repo's test settings at the private instance and sets
+# PGHOST/PGPORT/PGUSER, so psql, createdb and dropdb (the Makefiles' too) land
+# there instead of on 5432. Apply it AFTER the devShell and .env are loaded —
+# `run`, or `eval "$(services-private env)"` inside the command — because a
+# .env loaded later would put the fixed ports back.
+#
+# State lives in <worktree>/.data/private, which the repos' .data exclude
+# already covers. Stop it before you finish: a Multica task worktree is deleted
+# after the turn, and a postgres left running would keep its port.
+set -euo pipefail
+
+: "${MOSAIC_PS_REPO:?set by the devShell wrapper}"
+: "${MOSAIC_PS_DBS:?set by the devShell wrapper}"
+: "${MOSAIC_PS_ENV:=}"
+: "${MOSAIC_PS_PG_OPTS:=}"
+: "${MOSAIC_PS_DB_INIT_SQL:=}"
+: "${MOSAIC_PS_REDIS:=}"
+: "${MOSAIC_PS_REDIS_OPTS:=}"
+
+top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+D="$top/.data/private"
+envfile="$D/env"
+
+die() {
+  echo "services-private: $*" >&2
+  exit 1
+}
+
+port_in_use() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+free_port() {
+  local p _
+  for _ in $(seq 1 200); do
+    p=$((55000 + RANDOM % 5000))
+    if ! port_in_use "$p"; then
+      echo "$p"
+      return 0
+    fi
+  done
+  return 1
+}
+
+pg_running() {
+  [ -f "$D/pg/postmaster.pid" ] && pg_ctl -D "$D/pg" status >/dev/null 2>&1
+}
+
+pg_port() {
+  sed -n 4p "$D/pg/postmaster.pid" # line 4 of postmaster.pid is the port
+}
+
+redis_running() {
+  [ -f "$D/redis.pid" ] && kill -0 "$(cat "$D/redis.pid")" 2>/dev/null
+}
+
+start_pg() {
+  local attempt p
+  if [ ! -d "$D/pg" ]; then
+    initdb -D "$D/pg" -U postgres --auth=trust -E UTF8 >"$D/initdb.log" 2>&1 ||
+      die "initdb failed, see $D/initdb.log"
+  fi
+  for attempt in 1 2 3; do
+    p="$(free_port)" || die "no free port found"
+    # TCP only (-k ''): a Unix socket under a Multica task worktree exceeds
+    # macOS's 103-byte socket path limit and postgres refuses to start.
+    if pg_ctl -D "$D/pg" -w -t 60 -l "$D/pg.log" \
+      -o "-p $p -k '' -c listen_addresses=127.0.0.1 $MOSAIC_PS_PG_OPTS" start >/dev/null 2>&1; then
+      return 0
+    fi
+    echo "services-private: postgres did not start on $p (attempt $attempt), see $D/pg.log" >&2
+  done
+  die "postgres would not start"
+}
+
+start_redis() {
+  local p
+  p="$(free_port)" || die "no free port found"
+  # shellcheck disable=SC2086 # MOSAIC_PS_REDIS_OPTS is a list of flags
+  redis-server --port "$p" --bind 127.0.0.1 --daemonize yes --dir "$D" \
+    --pidfile "$D/redis.pid" --logfile "$D/redis.log" --save '' --appendonly no \
+    $MOSAIC_PS_REDIS_OPTS
+  echo "$p" >"$D/redis.port"
+  for _ in $(seq 1 50); do
+    redis-cli -p "$p" ping >/dev/null 2>&1 && return 0
+    sleep 0.1
+  done
+  die "redis did not answer on $p, see $D/redis.log"
+}
+
+write_env() {
+  local pgp="$1" rp="$2" line name value
+  {
+    printf 'export PGHOST=127.0.0.1\nexport PGPORT=%s\nexport PGUSER=postgres\n' "$pgp"
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      line="${line//\{PG_PORT\}/$pgp}"
+      line="${line//\{REDIS_PORT\}/$rp}"
+      name="${line%%=*}"
+      value="${line#*=}"
+      printf 'export %s=%q\n' "$name" "$value"
+    done <<<"$MOSAIC_PS_ENV"
+  } >"$envfile"
+}
+
+up() {
+  mkdir -p "$D"
+  pg_running || start_pg
+  local pgp rp=""
+  pgp="$(pg_port)"
+  local db
+  for db in $MOSAIC_PS_DBS; do
+    if ! psql -h 127.0.0.1 -p "$pgp" -U postgres -tAc "select 1 from pg_database where datname = '$db'" | grep -q 1; then
+      createdb -h 127.0.0.1 -p "$pgp" -U postgres "$db"
+    fi
+    if [ -n "$MOSAIC_PS_DB_INIT_SQL" ]; then
+      psql -q -h 127.0.0.1 -p "$pgp" -U postgres -d "$db" -c "$MOSAIC_PS_DB_INIT_SQL" >/dev/null
+    fi
+  done
+  if [ -n "$MOSAIC_PS_REDIS" ]; then
+    redis_running || start_redis
+    rp="$(cat "$D/redis.port")"
+  fi
+  write_env "$pgp" "$rp"
+}
+
+down() {
+  if pg_running; then
+    pg_ctl -D "$D/pg" -m fast -w stop >/dev/null
+  fi
+  if redis_running; then
+    redis-cli -p "$(cat "$D/redis.port")" shutdown nosave >/dev/null 2>&1 ||
+      kill "$(cat "$D/redis.pid")" 2>/dev/null || true
+  fi
+  rm -f "$envfile"
+  if [ "${1:-}" = "--purge" ]; then
+    rm -rf "$D"
+    echo "stopped and deleted $D"
+  else
+    echo "stopped (data kept in $D; 'down --purge' deletes it)"
+  fi
+}
+
+status() {
+  if pg_running; then
+    echo "postgres: running on 127.0.0.1:$(pg_port)  (data $D/pg)"
+  else
+    echo "postgres: stopped"
+  fi
+  if [ -n "$MOSAIC_PS_REDIS" ]; then
+    if redis_running; then
+      echo "redis:    running on 127.0.0.1:$(cat "$D/redis.port")"
+    else
+      echo "redis:    stopped"
+    fi
+  fi
+}
+
+case "${1:-}" in
+  up)
+    up
+    cat "$envfile"
+    ;;
+  env)
+    if [ ! -f "$envfile" ] || ! pg_running; then
+      die "not running; start it with 'services-private up'"
+    fi
+    cat "$envfile"
+    ;;
+  run)
+    shift
+    [ "${1:-}" != "--" ] || shift
+    [ $# -gt 0 ] || die "usage: services-private run -- <command> [args...]"
+    up
+    set -a
+    # shellcheck disable=SC1090
+    . "$envfile"
+    set +a
+    exec "$@"
+    ;;
+  status) status ;;
+  down)
+    shift
+    down "${1:-}"
+    ;;
+  *)
+    cat >&2 <<'EOF2'
+usage: services-private up | env | run -- <cmd> | status | down [--purge]
+
+  up             start this worktree's own postgres (and redis) on free ports
+                 and print the env that points the repo's tests at them
+  env            print that env again (eval "$(services-private env)")
+  run -- <cmd>   up, then run <cmd> with the env applied
+  status         show what is running
+  down           stop it; --purge also deletes <worktree>/.data/private
+
+Stop it before you finish.
+EOF2
+    exit 2
+    ;;
+esac

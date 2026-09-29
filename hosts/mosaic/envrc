@@ -2,9 +2,10 @@
 # ~/dev/mosaic/.envrc — ONE direnv file for every Mosaic checkout.
 #
 # This is nixac/hosts/mosaic/envrc; hosts/mosaic/home.nix symlinks it into
-# each Mosaic dev root (~/dev/mosaic, ~/dev/mosaic2) and whitelists it, so no
-# Mosaic repo carries a flake.nix, flake.lock or .envrc and nothing nix-related
-# can leak into a commit. The devShells it loads live next to it in flake.nix.
+# each Mosaic dev root listed in its devDirs (~/dev/mosaic, ~/multica_workspaces)
+# and whitelists it, so no Mosaic repo carries a flake.nix, flake.lock or .envrc
+# and nothing nix-related can leak into a commit. The devShells it loads live
+# next to it in flake.nix.
 #
 # ── Layout it serves ─────────────────────────────────────────────────────────
 # Every repo is a bare clone with one worktree directory per branch:
@@ -31,8 +32,9 @@
 # direnv only re-evaluates when the .envrc path or a watched file changes, and
 # this path is the same for every worktree under <root> — on its own it would
 # keep the FIRST worktree's environment as you cd into a second. The marker
-# below closes that gap: this file creates <cache>/direnv/mosaic-active/<key>,
-# deletes any other, and watches its own. The zsh chpwd hook
+# below closes that gap: this file creates <cache>/direnv/mosaic-active/<key>
+# (mosaic-active@<root>/ for roots other than ~/dev/mosaic), deletes any other
+# in that directory, and watches its own. The zsh chpwd hook
 # (hosts/mosaic/direnv-siblings.zsh) computes the same key for the new cwd and
 # deletes every marker that does not match; the watched file vanishing is what
 # makes direnv reload. Inside one worktree nothing changes and nothing
@@ -50,6 +52,16 @@
 # a moment later. op_export / op_notes_export come from home/tools/onepassword.nix
 # and are deliberately non-fatal: signed out of 1Password, you still get the
 # shell, minus the private-registry credential.
+#
+# ── Agents (MOSA-11) ─────────────────────────────────────────────────────────
+# Multica agent runs carry MOSAIC_AGENT=1 (set on the launchd-managed daemon in
+# hosts/mosaic/agents.nix), and their task worktrees live under
+# ~/multica_workspaces, which gets this same file. Agents never call op: every
+# call pops a Touch ID prompt on your screen. Under MOSAIC_AGENT the registry
+# credentials come from a 0600 file you fill once with
+# `mosaic-agent-secrets refresh`, and a missing one is logged, never asked for.
+# Each root keeps its markers in its own directory, so an agent's load never
+# forces a reload in your shells.
 
 mosaic_root="$PWD"
 # The hook reads this to know it is inside a Mosaic root, whichever one.
@@ -63,6 +75,27 @@ export MOSAIC_ROOT="$mosaic_root"
 flake_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$mosaic_root/.envrc}")")"
 flake="path:${flake_dir:-$HOME/nixac/hosts/mosaic}"
 
+# 1Password in your shells; under MOSAIC_AGENT, only the agents' credentials
+# file (loaded below) and a log line for anything it lacks.
+mosaic_notes() { # mosaic_notes <op-ref> VAR...
+  local ref="$1" var
+  shift
+  if [ -z "${MOSAIC_AGENT:-}" ]; then
+    op_notes_export "$ref" "$@"
+    return 0
+  fi
+  for var in "$@"; do
+    [ -n "${!var:-}" ] || log_error "mosaic: $var is not set for agents (Shyam: mosaic-agent-secrets refresh)"
+  done
+}
+mosaic_field() { # mosaic_field VAR <op-ref>
+  if [ -z "${MOSAIC_AGENT:-}" ]; then
+    op_export "$1" "$2"
+    return 0
+  fi
+  [ -n "${!1:-}" ] || log_error "mosaic: $1 is not set for agents (Shyam: mosaic-agent-secrets refresh)"
+}
+
 # ── Which worktree was entered? ──────────────────────────────────────────────
 entered="${DIRSTACK[1]:-$PWD}"
 top="$(git -C "$entered" rev-parse --show-toplevel 2>/dev/null || true)"
@@ -73,7 +106,17 @@ esac
 
 # ── Marker: let the zsh hook force a reload on a worktree switch ────────────
 # Same key derivation as the hook: toplevel relative to the root, / → __.
-marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/direnv/mosaic-active"
+# One directory per root: ~/dev/mosaic keeps the original name (the hook's
+# fallback), any other root gets mosaic-active@<root>, so loads there (agents
+# under ~/multica_workspaces) never delete the marker your shell watches.
+marker_base="${XDG_CACHE_HOME:-$HOME/.cache}/direnv"
+if [ "$mosaic_root" = "$HOME/dev/mosaic" ]; then
+  marker_dir="$marker_base/mosaic-active"
+else
+  root_id="${mosaic_root#"$HOME"/}"
+  marker_dir="$marker_base/mosaic-active@${root_id//\//_}"
+fi
+export MOSAIC_MARKER_DIR="$marker_dir"
 key="${rel//\//__}"
 marker="$marker_dir/${key:-_none}"
 mkdir -p "$marker_dir"
@@ -83,7 +126,9 @@ for stale in "$marker_dir"/*; do
   fi
 done
 : > "$marker"
-watch_file "$marker"
+# Watched at the very END of this file, after `use flake`: nix-direnv counts
+# every file watched before it as a cache input, and this one is rewritten on
+# every load, so watching it here made every load re-evaluate the flake.
 
 if [ -n "$rel" ]; then
   # Repo identity from the remote, so any worktree or a renamed clone maps to
@@ -93,6 +138,21 @@ if [ -n "$rel" ]; then
 
   cd "$top"
   load_dotenv=1
+
+  # Agents: the registry credentials come from this file, never from op.
+  if [ -n "${MOSAIC_AGENT:-}" ]; then
+    agent_env="${MOSAIC_AGENT_ENV_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/mosaic-agents/registry.env}"
+    if [ -f "$agent_env" ]; then
+      if [ -n "$(find "$agent_env" -maxdepth 0 -type f -user "$(id -un)" -perm 600 2>/dev/null)" ]; then
+        set -a
+        # shellcheck disable=SC1090
+        . "$agent_env"
+        set +a
+      else
+        log_error "mosaic: ignoring $agent_env (must be a regular file you own, mode 0600)"
+      fi
+    fi
+  fi
 
   case "$repo" in
     mosaic-rails-api | mosaic-api-server)
@@ -104,7 +164,7 @@ if [ -n "$rel" ]; then
       # 1Password item: "Sidekiq Enterprise" (Developers vault). The credential
       # is free text in the item's Notes, not a structured field — hence
       # op_notes_export rather than op_export.
-      op_notes_export \
+      mosaic_notes \
         "op://375g5ek3y56gtzwyctdxijz5ua/t6zbjiodcca4kd7igrtrm2e7ni/notesPlain" \
         BUNDLE_ENTERPRISE__CONTRIBSYS__COM
       ;;
@@ -114,11 +174,18 @@ if [ -n "$rel" ]; then
       # vault), linked from the repo README step 1. All three credentials live
       # as free text in the item's Notes, so they're parsed out of the note in
       # a single read (one unlock, one op call).
-      op_notes_export \
-        "op://375g5ek3y56gtzwyctdxijz5ua/suk4uvkg3zh42pyfyugmncpaba/notesPlain" \
-        NPM_TASKFORCESH_TOKEN \
-        TASKFORCE_DOCKER_USER \
-        TASKFORCE_DOCKER_PASS
+      if [ -n "${MOSAIC_AGENT:-}" ]; then
+        # Agents get the npm token only; the Taskforce docker login stays yours.
+        mosaic_notes \
+          "op://375g5ek3y56gtzwyctdxijz5ua/suk4uvkg3zh42pyfyugmncpaba/notesPlain" \
+          NPM_TASKFORCESH_TOKEN
+      else
+        op_notes_export \
+          "op://375g5ek3y56gtzwyctdxijz5ua/suk4uvkg3zh42pyfyugmncpaba/notesPlain" \
+          NPM_TASKFORCESH_TOKEN \
+          TASKFORCE_DOCKER_USER \
+          TASKFORCE_DOCKER_PASS
+      fi
       ;;
 
     mosaic-web)
@@ -148,7 +215,7 @@ if [ -n "$rel" ]; then
       # npmrc under direnv's own state dir and points npm/yarn at it via
       # NPM_CONFIG_USERCONFIG — the same user-level mechanism CI uses, without
       # touching ~/.npmrc or the repo.
-      op_export NPM_TOKEN "op://375g5ek3y56gtzwyctdxijz5ua/hs7tfzzqxtbz45nq26i32i4bwm/text"
+      mosaic_field NPM_TOKEN "op://375g5ek3y56gtzwyctdxijz5ua/hs7tfzzqxtbz45nq26i32i4bwm/text"
       if [ -n "${NPM_TOKEN:-}" ]; then
         npmrc_dir="$(direnv_layout_dir)"
         mkdir -p "$npmrc_dir"
@@ -176,6 +243,10 @@ if [ -n "$rel" ]; then
 
   if [ -n "$flake" ]; then
     log_status "mosaic: $repo  ($rel)"
+    # nix-direnv itself only watches flake.nix and flake.lock. The per-repo
+    # modules and the scripts they package are inputs too, and with the marker
+    # out of its way (above) the cache now actually hits, so name them.
+    watch_file "$flake_dir"/devShells/*.nix "$flake_dir"/bin/*
     use flake "$flake#$repo"
 
     # Load .env the way the Makefiles / dotenv-rails / NestJS ConfigModule do,
@@ -185,8 +256,20 @@ if [ -n "$rel" ]; then
     # override.
     if [ -n "$load_dotenv" ]; then
       dotenv_if_exists .env
+      # Both Rails repos' .env files set RAILS_ENV=development. Exported, that
+      # beats `ENV["RAILS_ENV"] ||= "test"` in spec/rails_helper.rb, so a plain
+      # bin/rspec booted development, and in rails-api DatabaseCleaner then
+      # truncated mosaic_dev. Rails already defaults to development when unset.
+      case "$repo" in
+        mosaic-rails-api | mosaic-api-server)
+          if [ "${RAILS_ENV:-}" = development ]; then unset RAILS_ENV; fi
+          ;;
+      esac
     fi
   else
     log_status "mosaic: no devShell for $repo ($rel) — add one in nixac/hosts/mosaic/devShells/"
   fi
 fi
+
+# Last, so nix-direnv (inside `use flake` above) never counts it as a cache input.
+watch_file "$marker"

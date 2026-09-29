@@ -14,10 +14,19 @@
 }:
 let
   # Every directory that holds Mosaic checkouts gets the same .envrc.
-  devDirs = [ "dev/mosaic" ];
+  # ~/multica_workspaces is where Multica puts each agent task's worktree (a
+  # linked worktree of the bare repo here), so agents get the same devShell,
+  # credentials and .env from `direnv exec .` (MOSA-11).
+  devDirs = [
+    "dev/mosaic"
+    "multica_workspaces"
+  ];
   envrc = config.lib.file.mkOutOfStoreSymlink "${host.repoDir}/hosts/mosaic/envrc";
 in
 {
+  # Multica agents: mosaic-run, mosaic-agent-secrets, the launchd daemon.
+  imports = [ ./agents.nix ];
+
   # ~/dev/mosaic/.envrc → hosts/mosaic/envrc. Out-of-store symlink so an edit
   # to the envrc takes effect on the next cd without a rebuild — the same
   # pattern as karabiner.json and the LazyVim lock file.

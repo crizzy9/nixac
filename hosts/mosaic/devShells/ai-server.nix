@@ -25,6 +25,15 @@
       process-compose."mosaic-ai-server-services" = {
         imports = [ inputs.services-flake.processComposeModules.default ];
 
+        # Same as the other stacks: the HTTP API on its own port (8189
+        # rails-api, 8188 api-server, 8187 chat-bots, 8186 here) so `services
+        # down` and `process-compose attach` can reach a detached run, and the
+        # TUI off by default because without a terminal (agent shells, scripts)
+        # it fails with "TUI startup error". `services -t` brings it back.
+        cli.options.no-server = false;
+        cli.options.port = 8186;
+        cli.environment.PC_DISABLE_TUI = true;
+
         services.postgres."pg" = {
           enable = true;
 
@@ -140,6 +149,22 @@
           ++ [
             # `services` — the process-compose stack above, run from the repo root.
             (mosaicLib.servicesWrapper "mosaic-ai-server-services")
+
+            # `services-private` — postgres (+pgvector) + redis on free ports with
+            # their own ./.data/private, for tests beside a running `services`.
+            # See ../flake.nix. Kafka is not included.
+            (mosaicLib.privateServices {
+              name = "mosaic-ai-server";
+              postgres = pkgs.postgresql_17.withPackages (p: [ p.pgvector ]);
+              redis = pkgs.redis;
+              databases = [ "ai_server_development_test" ];
+              dbInitSql = "CREATE EXTENSION IF NOT EXISTS vector;";
+              env = {
+                TEST_DATABASE_URL = "postgres://postgres:postgres@127.0.0.1:{PG_PORT}/ai_server_development_test";
+                REDIS_HOST = "127.0.0.1";
+                REDIS_PORT = "{REDIS_PORT}";
+              };
+            })
           ];
 
         shellHook = ''
@@ -186,6 +211,7 @@
           cat <<'EOT'
             services                 postgres+pgvector :15432, redis :6379, kafka :29092
             services -t              same, with the dashboard TUI
+            services-private run -- <cmd>   own postgres + redis on free ports
             npm install              deps + prisma client generation (postinstall)
             npm run migrate:ai       apply AI database migrations
 

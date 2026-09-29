@@ -221,6 +221,27 @@
           ++ [
             # `services` — the process-compose stack above, run from the repo root.
             (mosaicLib.servicesWrapper "mosaic-api-server-services")
+
+            # `services-private` — postgres + redis on free ports with their own
+            # ./.data/private, for tests beside a running `services`. See
+            # ../flake.nix. config/database.yml's test env reads DATABASE_URL
+            # (not TEST_DATABASE_URL), so that is what must point at a test DB:
+            # with example.env's value, bin/rspec truncates the DEV database.
+            # (Sidekiq's redis port is hardcoded to 6379 in its initializer.)
+            (mosaicLib.privateServices {
+              name = "mosaic-api-server";
+              postgres = pkgs.postgresql_17;
+              redis = pkgs.redis;
+              databases = [ "api_server_development_test" ];
+              pgOptions = "-c max_locks_per_transaction=1024";
+              env = {
+                DATABASE_URL = "postgres://postgres:password@127.0.0.1:{PG_PORT}/api_server_development_test";
+                TEST_DATABASE_URL = "postgres://postgres:password@127.0.0.1:{PG_PORT}/api_server_development_test";
+                REDIS_PORT = "{REDIS_PORT}";
+                CACHE_REDIS_HOST = "127.0.0.1";
+                SIDEKIQ_REDIS_HOST = "127.0.0.1";
+              };
+            })
           ];
 
         shellHook = ''
@@ -278,7 +299,9 @@
             services                               EVERYTHING: postgres :5432, redis :6379,
                                                    rails :3000, sidekiq — no Docker
             services -t                            same, with the dashboard TUI
-            bin/rspec                              tests
+            services-private run -- <cmd>          own postgres + redis on free ports
+            services-private run -- bin/rspec      tests (the test env reads DATABASE_URL,
+                                                   which .env points at the DEV database)
             make lint                              standardrb --fix
             make check_complexity                  rubocop metrics
 
