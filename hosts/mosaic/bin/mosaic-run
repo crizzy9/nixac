@@ -109,7 +109,7 @@ if [ -n "$check" ]; then
   echo "repo:      $repo"
   echo "devShell:  ${shell:-none (no devShell for this repo)}"
   echo "mode:      $mode"
-  echo "agent:     ${MOSAIC_AGENT:+yes (never calls op)}${MOSAIC_AGENT:-no}"
+  if [ -n "${MOSAIC_AGENT:-}" ]; then echo "agent:     yes (never calls op)"; else echo "agent:     no"; fi
   if [ -f "$agent_env" ]; then echo "creds:     $agent_env"; else echo "creds:     none ($agent_env missing)"; fi
   if [ "$mode" = "direnv" ]; then
     probe=(direnv exec .)
