@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# tuios-claude-title — Claude Code hook (UserPromptSubmit and Stop, in
+# ~/.claude/settings.json).
+#
+# Claude Code writes its conversation title to the terminal title, and a tuios
+# pane with no custom name already shows that title on the rail. This carries
+# the same title onto the workspace tab in the dock, so a workspace per Claude
+# task reads as the task. Two Claude panes on one workspace take turns.
+#
+# Always exits 0 and never prints: Claude Code reads hook stdout.
+set -uo pipefail
+cat >/dev/null 2>&1 || true # the hook payload; the title comes from tuios instead
+
+[[ -n "${TUIOS_ENV:-}" && -n "${TUIOS_PANE_ID:-}" ]] || exit 0
+export PATH="/opt/homebrew/bin:/etc/profiles/per-user/${USER}/bin:${HOME}/.nix-profile/bin:${HOME}/.local/bin:${PATH}"
+
+# No -s: from inside a pane tuios resolves the pane's own session. TUIOS_SESSION
+# can be stale (it keeps the name the session had when the shell started).
+json=$(tuios get-window "$TUIOS_PANE_ID" --json 2>/dev/null) || exit 0
+title=$(jq -r '.title // empty' <<<"$json")
+ws=$(jq -r '.workspace // empty' <<<"$json")
+
+# Drop Claude's leading spinner/status glyph (✳, a braille spinner, ·) and the
+# space after it. Only a glyph that is neither a letter, a digit nor
+# punctuation goes, so "(WIP) fix" and "#123 flaky" keep their first character.
+if [[ $title =~ ^[^[:alnum:][:punct:][:space:]]+[[:space:]]+(.*)$ ]]; then
+  title=${BASH_REMATCH[1]}
+fi
+[[ -n "$title" && -n "$ws" ]] || exit 0
+title=${title:0:40}
+
+tuios set-workspace-name "$ws" "$title" >/dev/null 2>&1 || true
+exit 0

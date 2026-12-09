@@ -1,5 +1,8 @@
 return {
   "christoomey/vim-tmux-navigator",
+  -- tmux only. Inside tuios the same keys belong to tuios-nvim-navigator.lua,
+  -- and in a Rex pane without tmux to config/rex_navigator.lua.
+  cond = vim.env.TUIOS_ENV ~= "1" and (vim.env.TMUX ~= nil or vim.env.REX_BLOCK == nil),
   event = "VeryLazy",
   cmd = {
     "TmuxNavigateLeft",

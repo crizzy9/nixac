@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# tuios-autoname — [hooks] after-new-window and after-command-finished.
+#
+# sesh named a session after the folder it was opened in. tuios names a session
+# it opens itself "session-N". This renames such a session to the folder of the
+# pane the event is about: at the first pane, and again on the first command
+# after a `cd` out of ~. A session you or tuios-sesh named is never touched.
+#
+# Daemon-side hook: `tuios restart-server` after editing; `tuios list-hooks`
+# shows its runs and last error.
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/etc/profiles/per-user/${USER}/bin:${HOME}/.nix-profile/bin:${HOME}/.local/bin:${PATH}"
+
+case "${TUIOS_EVENT:-}" in
+  after-new-window | after-command-finished) ;;
+  *) exit 0 ;;
+esac
+
+session=${TUIOS_SESSION_ID:-}
+window=${TUIOS_WINDOW_ID:-}
+[[ "$session" =~ ^session-[0-9]+$ ]] || exit 0
+[[ -n "$window" ]] || exit 0
+
+# list-windows, not get-window: while a client is attached, get-window is
+# answered by that client and carries no cwd.
+cwd=$(tuios list-windows -s "$session" --json 2>/dev/null |
+  jq -r --arg w "$window" '.windows[]? | select(.window_id == $w) | .cwd // empty') || exit 0
+# ~ and / say nothing about what the session is for; wait for a cd.
+[[ -n "$cwd" && "$cwd" != "$HOME" && "$cwd" != "/" ]] || exit 0
+
+name=$(basename "$cwd" | tr '.:' '__')
+taken=$(tuios ls --json 2>/dev/null | jq -r '.[].name' || true)
+candidate=$name
+n=2
+while grep -Fqx -- "$candidate" <<<"$taken"; do
+  candidate="${name}-${n}"
+  n=$((n + 1))
+done
+
+# Despite its usage line, rename-session takes <old> <new> (its own example does).
+tuios rename-session "$session" "$candidate" >/dev/null 2>&1 || true

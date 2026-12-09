@@ -1,0 +1,96 @@
+# Superfile hotkeys: vim style, matched to the yazi keymap. Loaded by
+# ./default.nix via builtins.fromTOML.
+#
+# spf has no chords or operators, so y / x / d act on the hovered (or selected)
+# item straight away instead of composing like yy / dd. Deleting still asks
+# for confirmation first, and goes to the macOS Trash.
+#
+# Changed from spf's defaults:
+#   y  x  p  d       copy / cut / paste / delete     (were ctrl+c / ctrl+x / ctrl+v / ctrl+d)
+#   a  r             create / rename                 (were ctrl+n / ctrl+r)
+#   Y                copy path                       (was ctrl+p)
+#   ctrl+p           focus process bar               (was p, now paste)
+#   ctrl+u ctrl+d    page up / down                  (added; spf pages a full screen, not half)
+#   -                parent directory                (added; h / left / backspace kept)
+#   F                filter, same as /               (yazi's smart-filter; F was toggle footer)
+#   ctrl+f           toggle footer                   (was F)
+#   t  [  ]          new / previous / next panel     (yazi's tab keys; n H L tab still work)
+#   ,  ~             sort menu / help                (yazi's keys; o and ? still work)
+#   q                quit                            (esc removed: it never quits vim or yazi)
+# Everything else is spf's default, which is already vim-shaped: h j k l move,
+# / filters, : opens the command line, v toggles select mode (yazi's visual mode).
+#
+# Two rules from spf. Every hotkey must be listed here, because spf warns about
+# missing ones on each launch and has no switch to silence it for this file; when
+# an spf upgrade adds one, copy it from upstream's src/superfile_config/hotkeys.toml.
+# And a key may only appear once: "global" hotkeys must not collide with each
+# other or with the normal-mode / select-mode ones. Only the typing hotkeys
+# may overlap with anything.
+
+# ── Global ───────────────────────────────────────────────────────────────────
+confirm = ["l", "enter", "right"]
+# q also closes the help and sort menus, which only listen for `quit`.
+quit = ["q"]
+
+# movement
+list_up = ["k", "up"]
+list_down = ["j", "down"]
+page_up = ["ctrl+u", "pgup"]
+page_down = ["ctrl+d", "pgdown"]
+
+# file panel control
+create_new_file_panel = ["n", "t"]
+close_file_panel = ["w"]
+next_file_panel = ["tab", "L", "]"]
+previous_file_panel = ["shift+left", "H", "["]
+toggle_file_preview_panel = ["f"]
+open_sort_options_menu = ["o", ","]
+toggle_reverse_sort = ["R"]
+
+# change focus
+focus_on_process_bar = ["ctrl+p"]
+focus_on_sidebar = ["s"]
+focus_on_metadata = ["m"]
+
+# create file/directory and rename
+file_panel_item_create = ["a"]
+file_panel_item_rename = ["r"]
+
+# file operations
+copy_items = ["y"]
+cut_items = ["x"]
+paste_items = ["p"]
+delete_items = ["d"]
+
+# compress and extract
+extract_file = ["ctrl+e"]
+compress_file = ["ctrl+a"]
+
+# editor
+open_file_with_editor = ["e"]
+# Runs dir_editor, which ./default.nix points at lazygit (yazi's `g i`).
+open_current_directory_with_editor = ["E"]
+
+# other
+pinned_directory = ["P"]
+toggle_dot_file = ["."]
+change_panel_mode = ["v"]
+open_help_menu = ["?", "~"]
+open_command_line = [":"]
+open_spf_prompt = [">"]
+copy_path = ["Y"]
+copy_present_working_directory = ["c"]
+toggle_footer = ["ctrl+f"]
+
+# ── Typing (may conflict with anything) ──────────────────────────────────────
+confirm_typing = ["enter"]
+cancel_typing = ["esc", "ctrl+c"]
+
+# ── Normal mode (may conflict with other modes, not with global) ─────────────
+parent_directory = ["h", "left", "-", "backspace"]
+search_bar = ["/", "F"]
+
+# ── Select mode (may conflict with other modes, not with global) ─────────────
+file_panel_select_mode_items_select_down = ["J", "shift+down"]
+file_panel_select_mode_items_select_up = ["K", "shift+up"]
+file_panel_select_all_items = ["A"]

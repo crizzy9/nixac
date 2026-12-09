@@ -104,8 +104,11 @@ function zvm_after_init() {
   }
 
   zle -N fzf-tmux-sesh-widget
-  # Ctrl-g overriden by the tmux version when in tmux
-  bindkey -M viins '^g' fzf-tmux-sesh-widget
+  # Ctrl-g: sesh under tmux only. Outside tmux, shell/tuios/default.nix binds
+  # the same key to tuios-sesh (and inside a tuios pane tuios takes the key).
+  if [[ -n "$TMUX" ]]; then
+    bindkey -M viins '^g' fzf-tmux-sesh-widget
+  fi
 
   # ================= #
   # Other keybindings

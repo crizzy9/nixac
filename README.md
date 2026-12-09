@@ -84,9 +84,9 @@ nixac/
 │   ├── launchd.nix         Karabiner VHID daemon, JankyBorders
 │   └── nix-settings.nix    caches, experimental-features, trusted-users
 ├── home/                   shared by BOTH outputs
-│   ├── shell/              zsh, nushell, neovim (LazyVim), tmux, ghostty
+│   ├── shell/              zsh, nushell, neovim (LazyVim), tuios, tmux, ghostty
 │   ├── tools/              starship, atuin, git, gh + gh-dash, lazygit,
-│   │                       yazi, television, sops, fonts
+│   │                       yazi, superfile, television, sops, fonts
 │   ├── desktop/            aerospace (+ swipe), karabiner
 │   ├── apps/               zen  ·  firefox (parked, not imported)
 │   └── agents/             claude-code, agent-sync  (parked, not imported)
@@ -425,6 +425,7 @@ nix flake lock --override-input nixpkgs github:nixos/nixpkgs/aca4d95fce4914b3892
 | `Ctrl+g` | Session picker (sesh + fzf) |
 | `prefix K` | Lazygit popup |
 | `prefix F` | Yazi popup |
+| `prefix S` | Superfile popup |
 
 ### AeroSpace (alt = Option)
 | Key | Action |

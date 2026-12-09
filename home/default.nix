@@ -20,6 +20,8 @@
     ./shell/nushell
     ./shell/neovim
     ./shell/tmux.nix
+    ./shell/tuios
+    ./shell/rex
     ./shell/ghostty.nix
 
     # ── Core developer tools ──
@@ -29,6 +31,7 @@
     ./tools/gh.nix
     ./tools/lazygit.nix
     ./tools/yazi
+    ./tools/superfile
     ./tools/television.nix
     ./tools/fonts.nix
     ./tools/onepassword.nix

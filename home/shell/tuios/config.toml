@@ -1,0 +1,238 @@
+# tuios — ~/.config/tuios/config.toml is an out-of-store symlink to this file
+# (home/shell/tuios/default.nix). Saving it applies at once; nothing to rebuild.
+# [hooks] is the exception: the daemon reads it at start → `tuios restart-server`.
+#
+#   tuios keybinds list      every binding in effect       tuios keybinds doctor   clashes
+#   tuios keybinds explain K what one key does             tuios list-options      every option
+#   tuios config origin      which file sets a key         KEYS.md                 the pickers
+#
+# tuios also writes here (settings page, `tuios set-config`, `tuios keybinds
+# unbind`); commit what it adds or revert it, like lazy-lock.json.
+
+[startup]
+tiled = true
+daemon = true
+layout = "bsp"
+
+[agents]
+enabled = true
+
+[spotlight]
+enabled = false
+
+[appearance]
+# Lets tuios-nvim-navigator (neovim/lazyvim/lua/plugins/tuios-nvim-navigator.lua)
+# take <C-h/j/k/l> for nvim splits first and hand the key back at a split edge.
+nvim_navigation = true
+# Workspace tabs carry the Claude conversation title (bin/tuios-claude-title);
+# the shipped 12-cell cap would cut every one of them.
+dock_workspace_label_max = 28
+
+[appearance.sidebar.left]
+enabled = false
+
+# ============================================================================
+# KEYBINDINGS — the tmux preset with the tmux.nix keys layered on top.
+# A list here REPLACES that action's keys, so an entry lists every key it
+# should keep, the preset's included where wanted. A key given to one action
+# is taken from the preset's action for it.
+#
+# `tuios keybinds explain` takes ONE key: pass the key after the leader alone
+# (`explain w`) and read its prefix row; "ctrl+space w" always reads as free.
+# For a [[keybindings.command]] key such as alt+h, explain's "forwarded to the
+# pane" row is wrong: tuios runs the entry and the pane never gets the key.
+# Under the tmux preset `tuios keybinds list` prints the minimize, layout and
+# tape menus at m/L/T, but they really sit under ctrl+t (ctrl+t m/L/T); the
+# workspace menu prints at W, where it is. `tuios keybinds cheatsheet tmux`
+# lists the moved keys under ctrl+t.
+# ============================================================================
+[keybindings]
+leader_key = "ctrl+space"
+preset = "tmux"
+# What repeats after the leader without pressing it again (tmux `bind -r`).
+# This list REPLACES the tmux preset's, which is the four arrow focus moves
+# and the four resize_pane_*_5 actions (`tuios keybinds preset show tmux`).
+# Those resize actions have no key any more: the resize command entries take
+# their place (bound after the leader in [keybindings.prefix_mode] below).
+# prefix_next_finished (prefix O) is added so O again goes to the next older
+# finished turn. tuios warns about a repeat entry with no key in that table.
+repeat = [
+  "terminal_focus_left", "terminal_focus_right", "terminal_focus_up", "terminal_focus_down",
+  "command:resize-left", "command:resize-down", "command:resize-up", "command:resize-right",
+  "prefix_next_finished",
+]
+
+[keybindings.global]
+# Shipped on ctrl+p, which took ctrl+p from every pane (zsh/nvim/claude) and
+# from every list, where it is "up". prefix : and prefix P still open it.
+command_palette = ["ctrl+shift+p"]
+
+# Alt keys: AeroSpace (home/desktop/aerospace.nix) grabs most alt chords
+# system-wide, so they never reach Ghostty. Ours are tmux.nix's: alt+` (layout)
+# and alt+h/j/k/l (resize). alt+` arrives; alt+h/j/k/l arrive only once
+# aerospace.nix stops binding alt-h/j/k/l in [mode.main.binding]. tuios's own
+# opt+1..5 / opt+shift+1..5 (show / move to workspace 1..5) work: AeroSpace
+# leaves alt-1..5 for tmux's M-1..5. tuios's alt defaults that AeroSpace eats
+# (alt+n/p, opt+tab, opt+6..9, opt+shift+6..9, alt+shift+n/p) are left as
+# shipped: dead, each with a prefix twin in KEYS.md. macOS takes ctrl+arrows
+# (Spaces, Mission Control), so no ctrl+arrow either.
+
+[keybindings.layout]
+# Window-mode preselect shipped on opt+h/j/k/l. Window mode looks a key up in
+# its own sections before the global command keys, so with preselect kept
+# alt+h/j/k/l would preselect there instead of resizing. Cleared, they resize
+# in both modes.
+preselect_left = []
+preselect_down = []
+preselect_up = []
+preselect_right = []
+
+[keybindings.terminal_mode]
+# tmux: bind -n M-` next-layout (BSP → master-stack → scrolling). prefix ` too.
+cycle_layout = ["alt+`"]
+# tmux: vim-tmux-navigator. Ghostty sends backspace as 0x7f, so ctrl+h (0x08)
+# is its own key here. `tuios keybinds explain ctrl+h` prints the backspace
+# collision for any host; the keybind manager (prefix k) shows whether this
+# terminal really separates them.
+terminal_focus_left = ["ctrl+h"]
+terminal_focus_down = ["ctrl+j"]
+terminal_focus_up = ["ctrl+k"]
+terminal_focus_right = ["ctrl+l"]
+
+[keybindings.prefix_mode]
+# Resize is the four [[keybindings.command]] entries in the "tmux resize-pane"
+# block above [hooks] (alt+h/j/k/l); bin/tuios-resize gives them tmux's
+# direction. The tuios resize_pane_*_5 actions get no key: on a right or
+# bottom pane they move the divider the opposite way to tmux. That also drops
+# the tmux preset's prefix alt/ctrl/shift+arrow resize keys; shift+arrows come
+# back below through the command entries.
+resize_pane_left_5 = []
+resize_pane_down_5 = []
+resize_pane_up_5 = []
+resize_pane_right_5 = []
+# tmux M-h/j/k/l under the leader, for when alt does not arrive: those command
+# entries bound here by their action name, plus the preset's shift+arrows.
+# They repeat ([keybindings] repeat): ctrl+space, then ctrl+h ctrl+h ctrl+h
+# with ctrl held, each within appearance.prefix_repeat_time (500 ms). A bare h
+# ends the repeat and goes to the pane. Tap, don't hold: Karabiner's home-row
+# mods turn a held j/k/l into a modifier.
+"command:resize-left" = ["ctrl+h", "shift+left"]
+"command:resize-down" = ["ctrl+j", "shift+down"]
+"command:resize-up" = ["ctrl+k", "shift+up"]
+"command:resize-right" = ["ctrl+l", "shift+right"]
+# The workspace menu the tmux preset moved to ctrl+t w: W then 1..9 shows a
+# workspace, W then shift+1..9 (! @ # …) moves the pane there and follows it.
+# Stands in for opt+shift+6..9, which AeroSpace takes (opt+shift+1..5 work).
+prefix_workspace = ["W"]
+# tmux: M-` next-layout (BSP → master-stack → scrolling).
+cycle_layout = ["`"]
+# tmux: prefix C-l = clear-history. ctrl+l is resize-right now, so the clear is
+# the same key without ctrl. l was last_workspace, which keeps space.
+clear_scrollback = ["l"]
+# tmux: prefix h = split-window -h (side by side), prefix v = split-window -v (stacked).
+# v was prefix_review (review the pane's changes); it stays in the command palette.
+prefix_split_vertical = ["%", "|", "\\", "h"]
+prefix_split_horizontal = ["\"", "-", "v"]
+# tmux: prefix C-Space = switch-client -l, prefix Space = last-window.
+# space was cycle_layout, which ` has above.
+last_session = ["L", "ctrl+space"]
+last_workspace = ["space"]
+# hints (copy a URL/path by label) was on F, which the yazi popup takes below.
+hints = ["ctrl+f"]
+
+# Every list and picker: ctrl+n / ctrl+p beside the arrows (and j/k where
+# the list has no filter to type into). [keybindings.lists] is the default
+# written out, because ctrl+p never reached it while command_palette held it.
+# [keybindings.sidebar] adds ctrl+n / ctrl+p to the rail, whose defaults are
+# only j/k and the arrows.
+[keybindings.lists]
+list_up = ["up", "ctrl+p", "k"]
+list_down = ["down", "ctrl+n", "j"]
+
+[keybindings.sidebar]
+cursor_up = ["k", "up", "ctrl+p"]
+cursor_down = ["j", "down", "ctrl+n"]
+
+# ── tmux display-popup keys ─────────────────────────────────────────────────
+# A popup starts in the focused pane's folder and closes when the command exits.
+[[keybindings.command]]
+key = "prefix+K"
+type = "popup"
+command = "lazygit"
+description = "Lazygit"
+width = "80%"
+height = "80%"
+
+[[keybindings.command]]
+key = "prefix+F"
+type = "popup"
+command = "yazi"
+description = "Yazi"
+width = "80%"
+height = "80%"
+
+[[keybindings.command]]
+key = "prefix+S"
+type = "popup"
+command = "superfile"
+description = "Superfile"
+width = "80%"
+height = "80%"
+
+# tmux: bind -n C-g sesh connect … — sessions, zoxide folders, fd folders.
+# Enter on a folder creates (or switches to) the session named after it.
+[[keybindings.command]]
+key = "ctrl+g"
+type = "popup"
+command = "~/.config/tuios/bin/tuios-sesh"
+description = "Sessions and projects (sesh)"
+width = "60%"
+height = "60%"
+
+# ── tmux resize-pane -L/-D/-U/-R 5 ──────────────────────────────────────────
+# The key moves the same border tmux moves, in the key's direction: alt+h on
+# the right pane of A|B grows it leftwards. bin/tuios-resize rebuilds tmux's
+# split tree from the pane rectangles and picks the tuios action that moves
+# that border (checked against real tmux 3.8 on 24 layouts). A shell entry
+# runs from the client, outside every pane.
+#
+# alt+h/j/k/l: tmux.nix's bind -n M-h/j/k/l. Needs AeroSpace to leave them free.
+# The same four actions sit after the leader on ctrl+h/j/k/l and shift+arrows
+# (prefix_mode).
+[[keybindings.command]]
+key = "alt+h"
+type = "shell"
+command = "~/.config/tuios/bin/tuios-resize h"
+name = "resize-left"
+description = "Resize: divider left (tmux M-h)"
+
+[[keybindings.command]]
+key = "alt+j"
+type = "shell"
+command = "~/.config/tuios/bin/tuios-resize j"
+name = "resize-down"
+description = "Resize: divider down (tmux M-j)"
+
+[[keybindings.command]]
+key = "alt+k"
+type = "shell"
+command = "~/.config/tuios/bin/tuios-resize k"
+name = "resize-up"
+description = "Resize: divider up (tmux M-k)"
+
+[[keybindings.command]]
+key = "alt+l"
+type = "shell"
+command = "~/.config/tuios/bin/tuios-resize l"
+name = "resize-right"
+description = "Resize: divider right (tmux M-l)"
+
+# ============================================================================
+# HOOKS — daemon-side, read at daemon start: `tuios restart-server` after edits.
+# `tuios list-hooks` shows runs, exit codes and the last error of each.
+# ============================================================================
+[hooks]
+# A session tuios named itself (session-N) takes the name of the folder its
+# pane is in — at its first pane, and again after the first `cd` elsewhere.
+after-new-window = "~/.config/tuios/bin/tuios-autoname"
+after-command-finished = "~/.config/tuios/bin/tuios-autoname"

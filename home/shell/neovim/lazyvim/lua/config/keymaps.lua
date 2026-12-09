@@ -1,6 +1,10 @@
 -- Keymaps are automatically loaded on the VeryLazy event
 -- Default keymaps that are always set: https://github.com/LazyVim/LazyVim/blob/main/lua/lazyvim/config/keymaps.lua
 -- Add any additional keymaps here
+
+-- Rex: <C-h/j/k/l> across nvim splits and Rex panes (does nothing outside Rex).
+require("config.rex_navigator")
+
 vim.keymap.set("n", "<leader>F", function()
   require("bufferline").move(1)
 end, { buffer = buffer, desc = "Move Buffer Right" })

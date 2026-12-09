@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# tuios-resize h|j|k|l — tmux's resize-pane -L/-D/-U/-R 5, for tuios.
+#
+# tmux moves ONE border of the pane: in the nearest split along the key's
+# axis, the pane's far border (right/bottom), unless the pane is the last
+# child of that split, in which case its near border (left/top). The border
+# moves in the key's direction. So alt+h on the right pane of A|B grows B to
+# the left. (layout.c layout_resize_pane: "If this is the last cell, move
+# back one.")
+#
+# tuios's resize_pane_<dir>_5 actions mean shrink (left/up) or grow
+# (right/down) the focused pane by moving its far border, and its near border
+# only when the far one is the screen edge, keeping shrink/grow. On the right
+# pane of A|B that moves the divider the opposite way to tmux, which is the
+# bug this script exists for.
+#
+# So the script rebuilds tmux's split tree from the pane rectangles (cut the
+# region at every full-length line of one axis, recursively), applies tmux's
+# rule, and picks the tuios action that moves that border that way:
+#   far border               resize_pane_<key's direction>_5   (5 cells)
+#   near border, pane on the screen's far edge
+#                            resize_pane_<opposite>_5          (5 cells: tuios
+#                            then moves the near border, keeping grow/shrink)
+#   near border, elsewhere   resize_master_grow_left / _shrink_left (4 cols),
+#                            resize_height_grow_top / _shrink_top twice (4 rows):
+#                            tuios has no 5-cell near-border action
+#   no split on that axis    nothing, as in tmux
+# Checked against real tmux 3.8 on 2/3 columns, rows, grids and nested splits.
+#
+# Also as tmux: a zoomed pane is unzoomed first (tuios would otherwise resize
+# the hidden layout from the zoomed rectangles). Floating, minimized and other
+# workspaces' panes are left out of the tree. The scrolling layout has no
+# tmux counterpart: there h/l keep tuios's meaning (narrow/widen the column)
+# and j/k pass through unchanged.
+#
+# Bound as [[keybindings.command]] type = "shell" entries in config.toml. A
+# shell entry runs from the tuios client, outside every pane, so the
+# `run-command Action` below is the person's key press; from inside a pane
+# tuios refuses it without the respond grant.
+#
+# Must run under macOS's bash 3.2 too: no empty arrays under set -u.
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/etc/profiles/per-user/${USER}/bin:${HOME}/.nix-profile/bin:${HOME}/.local/bin:${PATH}"
+
+key=${1:-}
+case "$key" in
+  h) towards=left away=right axis=x ;;
+  l) towards=right away=left axis=x ;;
+  k) towards=up away=down axis=y ;;
+  j) towards=down away=up axis=y ;;
+  *)
+    echo "usage: tuios-resize h|j|k|l" >&2
+    exit 2
+    ;;
+esac
+
+# TUIOS_SESSION is the session the key was pressed in (set by the client).
+t() {
+  local verb=$1
+  shift
+  if [[ -n "${TUIOS_SESSION:-}" ]]; then
+    tuios "$verb" -s "$TUIOS_SESSION" "$@"
+  else
+    tuios "$verb" "$@"
+  fi
+}
+act() { t run-command Action "$1" >/dev/null; }
+die() {
+  echo "tuios-resize: $*" >&2
+  exit 1
+}
+
+# Prints one of: zoomed | floating | far | near-edge | near-inner | none.
+# The pane is the one the key was pressed in (TUIOS_ACTIVE_PANE_ID, set by the
+# client), else the daemon's focused pane.
+decide() {
+  t list-windows --json 2>/dev/null | jq -r --arg axis "$axis" --arg active "${TUIOS_ACTIVE_PANE_ID:-}" '
+    def lo($a): if $a == "x" then .x else .y end;
+    def hi($a): if $a == "x" then .x + .width else .y + .height end;
+    # Cut a set of panes at every line along $a that no pane crosses (1 cell
+    # of slack for shared borders). One group means no such line.
+    def groups($a):
+      sort_by(lo($a))
+      | reduce .[] as $p ({gs: [], cur: [], reach: null};
+          if (.cur | length) > 0 and ($p | lo($a)) >= .reach - 1
+          then .gs += [.cur] | .cur = [$p] | .reach = ($p | hi($a))
+          else .cur += [$p] | .reach = ([.reach // ($p | hi($a)), ($p | hi($a))] | max)
+          end)
+      | .gs + [.cur];
+    # tmux-shaped tree: try x cuts, then y cuts; a split holds all its cuts.
+    def build:
+      if length == 1 then {leaf: .[0].window_id}
+      else (groups("x")) as $gx
+        | if ($gx | length) > 1 then {axis: "x", kids: [$gx[] | build]}
+          else (groups("y")) as $gy
+            | if ($gy | length) > 1 then {axis: "y", kids: [$gy[] | build]}
+              else error("not a guillotine layout") end
+          end
+      end;
+    # [{axis, i, n}] from the root down to the leaf $id, or null.
+    def trail($id):
+      if has("leaf") then (if .leaf == $id then [] else null end)
+      else . as $node
+        | first(range(0; $node.kids | length) as $i
+            | ($node.kids[$i] | trail($id)) as $r
+            | select($r != null)
+            | [{axis: $node.axis, i: $i, n: ($node.kids | length)}] + $r) // null
+      end;
+
+    (if $active != "" then $active else .focused_window_id end) as $id
+    | (.windows // []) as $all
+    | ($all | map(select(.window_id == $id)) | first) as $f
+    | if $f == null then "error: the focused pane is not in list-windows"
+      elif ($f.zoomed // false) then "zoomed"
+      elif ($f.floating // false) then "floating"
+      else
+        ($all | map(select(.workspace == $f.workspace and (.minimized | not) and ((.floating // false) | not)))) as $tiled
+        | (([$tiled[] | hi($axis)] | max) // ($f | hi($axis))) as $far
+        | ((($f | hi($axis)) >= $far - 2)) as $at_edge
+        | (try ($tiled | build | trail($id)) catch null) as $path
+        | if $path == null
+          # Not a guillotine layout (should not happen while tiling): fall back
+          # to the screen-edge rule.
+          then (if $at_edge then "near-edge" else "far" end)
+          else ($path | map(select(.axis == $axis)) | last) as $split
+            | if $split == null then "none"
+              elif $split.i == $split.n - 1 then (if $at_edge then "near-edge" else "near-inner" end)
+              else "far"
+              end
+          end
+      end'
+}
+
+layout=$(t session-info --json 2>/dev/null | jq -r '.layout_mode // empty') || layout=""
+if [[ "$layout" == scrolling ]]; then
+  act "resize_pane_${towards}_5"
+  exit 0
+fi
+
+decision=$(decide) || decision=""
+if [[ "$decision" == zoomed ]]; then
+  act toggle_zoom
+  sleep 0.05
+  decision=$(decide) || decision=""
+  [[ "$decision" == zoomed ]] && die "the pane is still zoomed after toggle_zoom"
+fi
+
+case "$decision" in
+  far | floating) act "resize_pane_${towards}_5" ;;
+  near-edge) act "resize_pane_${away}_5" ;;
+  near-inner)
+    case "$key" in
+      h) act resize_master_grow_left ;;
+      l) act resize_master_shrink_left ;;
+      k) act resize_height_grow_top && act resize_height_grow_top ;;
+      j) act resize_height_shrink_top && act resize_height_shrink_top ;;
+    esac
+    ;;
+  none) ;;
+  *) die "cannot read the pane layout (${decision:-no output from tuios list-windows})" ;;
+esac

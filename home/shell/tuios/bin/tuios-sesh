@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# tuios-sesh — the sesh picker, for tuios.
+#
+# Lists running tuios sessions, zoxide's folders and (on ^f) folders two deep
+# under ~. Enter on a session switches to it; Enter on a folder switches to
+# the session named after the folder, creating it there first if it is missing.
+#
+#   inside tuios   ctrl+g popup (config.toml)   → tuios switch-session
+#   outside tuios  zsh ctrl+g (default.nix)     → tuios attach / tuios new
+#
+# ^a all  ^t sessions  ^x zoxide  ^f find  ^d kill the session under the cursor
+#
+# Each row is  KIND <tab> ICON <tab> TARGET. fzf shows the last two fields
+# (--with-nth 2..) and the script reads KIND, so a row's kind never depends on
+# how the icon glyph survives an editor. Must run under macOS's bash 3.2 too:
+# a popup's PATH may not reach the Nix bash.
+set -euo pipefail
+
+# Popups and hooks run with the daemon's environment, not the shell's.
+export PATH="/opt/homebrew/bin:/etc/profiles/per-user/${USER}/bin:${HOME}/.nix-profile/bin:${HOME}/.local/bin:${PATH}"
+
+# Nerd Font glyphs as UTF-8 bytes, so they survive any editor.
+S_ICON=$'\xef\x92\x89' # nf-oct-terminal  — session
+Z_ICON=$'\xef\x81\xbb' # nf-fa-folder     — zoxide folder
+F_ICON=$'\xef\x80\x82' # nf-fa-search     — found folder
+ALL_ICON='⚡'
+
+tilde() { sed "s|^${HOME}|~|"; }
+sessions() { tuios ls --json 2>/dev/null | jq -r --arg i "$S_ICON" '.[].name | "s\t\($i) \t\(.)"'; }
+zoxide_dirs() { zoxide query -l 2>/dev/null | tilde | awk -v i="$Z_ICON" '{print "d\t" i " \t" $0}'; }
+find_dirs() { fd -H -d 2 -t d -E .Trash . "${HOME}" | sed 's|/$||' | tilde | awk -v i="$F_ICON" '{print "d\t" i " \t" $0}'; }
+all() { sessions; zoxide_dirs; }
+
+# fzf reloads call this script back with one of these.
+case "${1:-}" in
+  list) all; exit 0 ;;
+  list-sessions) sessions; exit 0 ;;
+  list-zoxide) zoxide_dirs; exit 0 ;;
+  list-find) find_dirs; exit 0 ;;
+  kill)
+    # kill KIND TARGET — only a session row is killed; a folder row is ignored.
+    [[ "${2:-}" == s && -n "${3:-}" ]] && tuios kill-session "$3" >/dev/null 2>&1 || true
+    exit 0
+    ;;
+esac
+
+self="${BASH_SOURCE[0]}"
+
+pick=$(all | fzf --no-sort --ansi --layout=reverse --border --cycle --height=100% \
+  --delimiter=$'\t' --with-nth=2.. --tabstop=1 \
+  --border-label ' tuios ' --prompt "${ALL_ICON}  " \
+  --header '  ^a all ^t sessions ^x zoxide ^f find ^d kill' \
+  --bind 'tab:down,btab:up' \
+  --bind "ctrl-a:change-prompt(${ALL_ICON}  )+reload(${self} list)" \
+  --bind "ctrl-t:change-prompt(${S_ICON}  )+reload(${self} list-sessions)" \
+  --bind "ctrl-x:change-prompt(${Z_ICON}  )+reload(${self} list-zoxide)" \
+  --bind "ctrl-f:change-prompt(${F_ICON}  )+reload(${self} list-find)" \
+  --bind "ctrl-d:execute-silent(${self} kill {1} {3})+change-prompt(${S_ICON}  )+reload(${self} list-sessions)") || exit 0
+[[ -n "$pick" ]] || exit 0
+
+kind=$(cut -f1 <<<"$pick")
+target=$(cut -f3- <<<"$pick")
+
+if [[ "$kind" == s ]]; then
+  name=$target
+  dir=""
+else
+  dir=${target/#\~/${HOME}}
+  # tmux/sesh habit: a session name can't carry '.' or ':'.
+  name=$(basename "$dir" | tr '.:' '__')
+  # A session of that name in ANOTHER folder (~/a/api vs ~/b/api): name this
+  # one parent_folder instead of silently landing in the other folder.
+  existing_dir=$(tuios ls --json 2>/dev/null | jq -r --arg n "$name" '.[] | select(.name == $n) | .dir // empty')
+  if [[ -n "$existing_dir" && "$existing_dir" != "$dir" ]]; then
+    name=$(basename "$(dirname "$dir")" | tr '.:' '__')_${name}
+  fi
+fi
+
+if [[ -n "${TUIOS_ENV:-}" ]]; then
+  # From a pane (or its popup) this switches the client showing that pane.
+  if [[ -n "$dir" ]]; then
+    exec tuios switch-session --create --cwd "$dir" "$name"
+  fi
+  exec tuios switch-session "$name"
+fi
+
+if tuios ls --json 2>/dev/null | jq -e --arg n "$name" 'any(.[]; .name == $n)' >/dev/null; then
+  exec tuios attach "$name"
+fi
+if [[ -n "$dir" ]]; then
+  exec tuios new "$name" --cwd "$dir"
+fi
+exec tuios attach "$name"

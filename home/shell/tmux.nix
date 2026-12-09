@@ -84,6 +84,8 @@ in
       bind-key -T prefix K display-popup -h 80% -w 80% -E "lazygit"
 
       bind-key -T prefix F display-popup -h 80% -w 80% -E "yazi"
+      # nixac addition, not in lumino: superfile, next to yazi.
+      bind-key -T prefix S display-popup -h 80% -w 80% -E "superfile"
 
       bind-key -n "C-g" run-shell "sesh connect \"$(
         sesh list --icons | fzf-tmux -p 55%,60% \

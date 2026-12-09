@@ -60,6 +60,12 @@ lib.mkIf host.features.homebrew {
       # After the first switch:  multica login  →  multica daemon start
       "multica-ai/tap/multica"
 
+      # tuios — terminal window manager, configured in home/shell/tuios. From
+      # Homebrew rather than nixpkgs so the daemon, client and Claude Code hooks
+      # are one current build (nixpkgs lags a release). `brew upgrade tuios`
+      # then `tuios restart-server` to move the running daemon.
+      "tuios"
+
       # JankyBorders — active-window border highlight for AeroSpace.
       # Launched by darwin/launchd.nix and by aerospace's after-startup-command.
     ]
