@@ -61,14 +61,26 @@ rex.action{
   end,
 }
 
--- tmux display-popup / tuios type = "popup": a floating pane over the window,
--- started in the focused pane's folder, closed when the command exits.
-local function focused_dir()
+-- Where rex.zsh notes each pane's folder when you run a command or cd.
+local PANE_DIRS = HOME .. "/.local/state/rex-config/pwd/"
+
+-- The focused pane's folder: what its shell last reported (OSC 7, from
+-- rex.zsh), else rex.zsh's note, else the folder of the program running there.
+-- The last one is rarely useful: the pane runs /usr/bin/login as root.
+local function focused_dir(ctx)
   local r = rex.block.call(TERMINAL, "pwd", {})
   local p = r and r.pwd
   if p == nil or p == "" then
-    -- No OSC 7 from the shell: fall back to the folder of the program running
-    -- there. Behind atuin's pty-proxy that is where the shell started.
+    if ctx ~= nil and ctx.block_id ~= nil then
+      local f = io.open(PANE_DIRS .. ctx.block_id:gsub("[^%w%-]", "_"), "r")
+      if f ~= nil then
+        local dir = f:read("*l")
+        f:close()
+        if dir ~= nil and dir ~= "" then
+          return dir
+        end
+      end
+    end
     local proc = rex.block.call(TERMINAL, "process", {})
     local fg, child = proc and proc.foreground, proc and proc.child
     return (fg and fg.cwd) or (child and child.cwd)
@@ -82,6 +94,8 @@ local function focused_dir()
   return p
 end
 
+-- tmux display-popup / tuios type = "popup": a floating pane over the window,
+-- started in the focused pane's folder, closed when the command exits.
 rex.action{
   name = "popup",
   title = "Open Popup",
@@ -91,7 +105,7 @@ rex.action{
   run = function(ctx, args)
     local w, h = args.width or 0.8, args.height or 0.8
     local options = { command = { args.command } }
-    local cwd = focused_dir()
+    local cwd = focused_dir(ctx)
     if cwd ~= nil then
       options.cwd = cwd
     end
@@ -135,6 +149,64 @@ local function tilde(p)
     return "~" .. p:sub(#HOME + 1)
   end
   return p
+end
+
+-- Session folders. A session that ctrl+g opens for a folder remembers it, and
+-- new tabs and splits in that session start there (tmux: the session's start
+-- directory). In other sessions they start in the focused pane's folder.
+-- Rex has no per-session setting for this, so the map lives in a file of its
+-- own. The keys below go through session_tab_new and session_split; rex.zsh
+-- reads the same map so that panes opened by buttons and menus follow too.
+local SESSION_DIRS = HOME .. "/.local/state/rex-config/session-dirs.json"
+
+local function read_session_dirs()
+  local f = io.open(SESSION_DIRS, "r")
+  if f == nil then
+    return {}
+  end
+  local text = f:read("*a")
+  f:close()
+  local t = rex.json.decode(text)
+  if type(t) ~= "table" then
+    return {}
+  end
+  return t
+end
+
+local function remember_session_dir(session_id, dir, sessions)
+  local t = read_session_dirs()
+  -- Forget sessions that no longer exist.
+  local live = {}
+  for _, s in ipairs(sessions or {}) do
+    live[s.session_id] = true
+  end
+  for id in pairs(t) do
+    if not live[id] then
+      t[id] = nil
+    end
+  end
+  t[session_id] = dir
+  rex.exec({ "/bin/mkdir", "-p", (SESSION_DIRS:match("^(.*)/")) })
+  local f = io.open(SESSION_DIRS, "w")
+  if f ~= nil then
+    f:write(rex.json.encode(t))
+    f:close()
+  end
+end
+
+local function session_dir(ctx)
+  local dir = ctx.session_id and read_session_dirs()[ctx.session_id]
+  if dir == nil then
+    return nil
+  end
+  -- A folder that has since gone falls back to Rex's own behaviour. (io.open
+  -- opens a folder here; os.rename(dir, dir) always fails on one in Rex's Lua.)
+  local f = io.open(dir, "r")
+  if f == nil then
+    return nil
+  end
+  f:close()
+  return dir
 end
 
 rex.action{
@@ -183,8 +255,75 @@ rex.action{
         end
         session_id = made.session_id
       end
+      remember_session_dir(session_id, value, list.sessions)
     end
     rex.client.queue("session.select", { session_id = session_id })
+  end,
+}
+
+rex.action{
+  name = "session_tab_new",
+  title = "New Tab in Session Folder",
+  description = "Opens a tab in the session's folder when ctrl+g opened the session for one, else in the focused pane's folder.",
+  category = "Tab",
+  run = function(ctx, args)
+    local dir = session_dir(ctx) or (ctx.block_id ~= nil and focused_dir(ctx)) or nil
+    if dir == nil then
+      rex.client.queue("client.tab.new")
+      return
+    end
+    local _, err = rex.session.new_window{
+      layout = rex.layout.block{ flavor = SHELL, options = { cwd = dir } },
+    }
+    if err ~= nil then
+      error(err, 0)
+    end
+  end,
+}
+
+-- pane.split's directions as session.new_split takes them.
+local SPLITS = {
+  right = { "horizontal", "after" },
+  left = { "horizontal", "before" },
+  down = { "vertical", "after" },
+  up = { "vertical", "before" },
+}
+
+rex.action{
+  name = "session_split",
+  title = "Split Pane in Session Folder",
+  description = "Splits the focused pane, starting the new one in the session's folder when ctrl+g opened the session for one, else in the focused pane's folder.",
+  category = "Pane",
+  args = { direction = "string" },
+  run = function(ctx, args)
+    if ctx.block_id == nil then
+      rex.client.queue("pane.split", { direction = args.direction })
+      return
+    end
+    local dir = session_dir(ctx) or focused_dir(ctx)
+    if dir == nil then
+      rex.client.queue("pane.split", { direction = args.direction })
+      return
+    end
+    local direction = args.direction
+    if direction == "auto" then
+      -- As Rex's own auto split does: split the longer side.
+      local s = rex.block.call(TERMINAL, "size", {}) or {}
+      local w = (s.columns or 0) * (s.cell_width_px or 1)
+      local h = (s.rows or 0) * (s.cell_height_px or 1)
+      direction = (w >= h) and "right" or "down"
+    end
+    local split = SPLITS[direction] or SPLITS.right
+    local _, err = rex.session.new_split{
+      anchor_id = ctx.block_id,
+      direction = split[1],
+      side = split[2],
+      focus = true,
+      layout = rex.layout.block{ flavor = SHELL, options = { cwd = dir } },
+    }
+    if err ~= nil then
+      error(err, 0)
+    end
   end,
 }
 
@@ -226,22 +365,32 @@ local function pane_runs_nvim(block_id)
   return false
 end
 
-local function nvim_aware(key, action, args)
-  rex.bind(key, function(ctx)
+-- An action, not a function bound to the key: only an action can ask the app
+-- to do something (rex.client.queue). A function binding has no way to, so
+-- it can only pass the key on or drop it.
+rex.action{
+  name = "nav",
+  title = "Focus Pane or Nvim Split",
+  description = "Moves focus to the pane that way, or passes the key to nvim when nvim runs in the pane.",
+  category = "Pane",
+  args = { key = "string", direction = "string?" },
+  run = function(ctx, args)
     if pane_runs_nvim(ctx.block_id) then
-      return false -- Rex sends the key on to nvim
+      rex.client.queue("pane.send_key", { key = args.key })
+    elseif args.direction ~= nil then
+      rex.client.queue("pane.focus", { direction = args.direction })
+    else
+      -- tmux: C-\ select-pane -l. Navigate Back is Rex's "previous pane".
+      rex.client.queue("client.navigate.back")
     end
-    rex.client.perform{ action = action, args = args }
-    return true
-  end)
-end
+  end,
+}
 
-nvim_aware("ctrl+h", "pane.focus", { direction = "left" })
-nvim_aware("ctrl+j", "pane.focus", { direction = "down" })
-nvim_aware("ctrl+k", "pane.focus", { direction = "up" })
-nvim_aware("ctrl+l", "pane.focus", { direction = "right" })
--- tmux: C-\ select-pane -l. Navigate Back is Rex's "previous pane".
-nvim_aware("ctrl+\\", "client.navigate.back", {})
+rex.bind("ctrl+h", "nav", { key = "ctrl+h", direction = "left" })
+rex.bind("ctrl+j", "nav", { key = "ctrl+j", direction = "down" })
+rex.bind("ctrl+k", "nav", { key = "ctrl+k", direction = "up" })
+rex.bind("ctrl+l", "nav", { key = "ctrl+l", direction = "right" })
+rex.bind("ctrl+\\", "nav", { key = "ctrl+\\" })
 
 -- tmux: bind -n M-h/j/k/l resize-pane 5 (tuios: the same keys).
 -- AeroSpace binds alt-h/j/k/l (home/desktop/aerospace.nix), so these only
@@ -263,12 +412,24 @@ rex.bind("ctrl+g", "sesh")
 -- tuios: command_palette = ["ctrl+shift+p"]. Rex also keeps shift+cmd+p.
 rex.bind("ctrl+shift+p", "client.palette.toggle")
 
+-- Rex's own new-tab and split keys, rebound so they start in the session's
+-- folder too (see session_dir). Outside such a session they act as shipped.
+-- The menu bar's New Tab and Split items still do Rex's own thing.
+rex.bind("cmd+t", "session_tab_new")
+rex.bind("cmd+d", "session_split", { direction = "right" })
+rex.bind("shift+cmd+right", "session_split", { direction = "right" })
+rex.bind("shift+cmd+d", "session_split", { direction = "down" })
+rex.bind("shift+cmd+down", "session_split", { direction = "down" })
+rex.bind("shift+cmd+left", "session_split", { direction = "left" })
+rex.bind("shift+cmd+up", "session_split", { direction = "up" })
+rex.bind("cmd+enter", "session_split", { direction = "auto" })
+
 -- ============================================================================
 -- Keys after the leader (ctrl+space, then the key)
 -- ============================================================================
 
 -- Windows (tmux) / workspaces (tuios) are tabs in Rex.
-rex.bind(P .. "c", "client.tab.new")
+rex.bind(P .. "c", "session_tab_new")
 rex.bind(P .. "n", "client.tab.next")
 rex.bind(P .. "p", "client.tab.previous")
 for i = 1, 9 do
@@ -295,16 +456,45 @@ rex.bind(P .. ";", "client.navigate.back")
 
 -- Splits. tmux.nix: prefix h side by side, prefix v stacked. tuios also keeps
 -- the preset's % | \ and " -.
-rex.bind(P .. "h", "pane.split", { direction = "right" })
-rex.bind(P .. "shift+5", "pane.split", { direction = "right" }) -- %
-rex.bind(P .. "shift+\\", "pane.split", { direction = "right" }) -- |
-rex.bind(P .. "\\", "pane.split", { direction = "right" })
-rex.bind(P .. "v", "pane.split", { direction = "down" })
-rex.bind(P .. "shift+'", "pane.split", { direction = "down" }) -- "
-rex.bind(P .. "-", "pane.split", { direction = "down" })
+rex.bind(P .. "h", "session_split", { direction = "right" })
+rex.bind(P .. "shift+5", "session_split", { direction = "right" }) -- %
+rex.bind(P .. "shift+\\", "session_split", { direction = "right" }) -- |
+rex.bind(P .. "\\", "session_split", { direction = "right" })
+rex.bind(P .. "v", "session_split", { direction = "down" })
+rex.bind(P .. "shift+'", "session_split", { direction = "down" }) -- "
+rex.bind(P .. "-", "session_split", { direction = "down" })
 
 -- Panes.
-rex.bind(P .. "x", "pane.close") -- tmux: bind-key x kill-pane
+-- tmux: bind-key x kill-pane, which closes the window along with its last
+-- pane. Rex's pane.close leaves a tab's only pane open, so close the tab then.
+rex.action{
+  name = "pane_close",
+  title = "Close Pane or Tab",
+  description = "Closes the focused pane, or its tab when it is the tab's only pane.",
+  category = "Pane",
+  run = function(ctx, args)
+    local list = rex.session.list_blocks{}
+    local blocks = (list and list.blocks) or {}
+    local window = nil
+    for _, b in ipairs(blocks) do
+      if b.block_id == ctx.block_id then
+        window = b.window_id
+      end
+    end
+    local count = 0
+    for _, b in ipairs(blocks) do
+      if window ~= nil and b.window_id == window and b.placement == "placed" then
+        count = count + 1
+      end
+    end
+    if window ~= nil and count == 1 then
+      rex.client.queue("client.tab.close")
+    else
+      rex.client.queue("pane.close")
+    end
+  end,
+}
+rex.bind(P .. "x", "pane_close")
 rex.bind(P .. "z", "pane.zoom")
 rex.bind(P .. "o", "pane.focus_next")
 rex.bind(P .. "shift+1", "pane.move_to_new_tab") -- ! break-pane
